@@ -61,6 +61,69 @@ export async function solveQuestion(
   return body as Solution;
 }
 
+export type Verdict = 'correct' | 'partly_correct' | 'incorrect' | 'no_answer_found';
+
+export type Feedback = {
+  verdict: Verdict;
+  summary: string;
+  whatWentWell: string;
+  mistakes: { where: string; what: string }[];
+  nextStep: string;
+};
+
+/** Checks a photo of the question plus the student's own work. */
+export async function checkPhoto(
+  imageBase64: string,
+  language: Language,
+  level: SchoolLevel | null,
+  note?: string,
+): Promise<{ solution: Solution; feedback: Feedback }> {
+  const r = await post('/api/check', {
+    mode: 'photo',
+    imageBase64,
+    mediaType: 'image/jpeg',
+    language,
+    level: level ?? undefined,
+    note: note?.trim() || undefined,
+  });
+  return {
+    solution: {
+      readable: r.readable,
+      subject: r.subject,
+      question: r.question,
+      answer: r.answer,
+      // For an unreadable photo, the advice on retaking it is in the summary.
+      explanation: r.readable ? r.explanation : r.summary,
+      steps: r.steps ?? [],
+      tip: r.tip,
+    },
+    feedback: {
+      verdict: r.verdict,
+      summary: r.summary,
+      whatWentWell: r.whatWentWell,
+      mistakes: r.mistakes ?? [],
+      nextStep: r.nextStep,
+    },
+  };
+}
+
+/** Checks an answer the student typed for a question the app already solved. */
+export async function checkTyped(
+  solution: Solution,
+  studentAnswer: string,
+  language: Language,
+  level: SchoolLevel | null,
+): Promise<Feedback> {
+  const { subject, question, answer, explanation, steps, tip } = solution;
+  return post('/api/check', {
+    mode: 'typed',
+    language,
+    level: level ?? undefined,
+    context: { subject, question, answer, explanation, steps, tip },
+    studentAnswer: studentAnswer.trim(),
+  });
+}
+
 export type ChatMessage = { role: 'user' | 'assistant'; content: string };
 
 export async function askFollowUp(

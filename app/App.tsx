@@ -20,9 +20,11 @@ import * as ImagePicker from 'expo-image-picker';
 
 import {
   ChatMessage,
+  Feedback,
   Language,
   Solution,
   SolveError,
+  checkPhoto,
   prepareImage,
   solveQuestion,
 } from './src/api';
@@ -32,7 +34,7 @@ import {
   clearHistory,
   loadHistory,
   removeFromHistory,
-  updateChat,
+  updateItem,
 } from './src/history';
 import { FollowUpChat } from './src/FollowUpChat';
 import { HistoryList } from './src/HistoryList';
@@ -41,15 +43,19 @@ import { t } from './src/i18n';
 import { SchoolLevel, levelLabel, loadSettings, saveSettings } from './src/settings';
 import { SettingsScreen } from './src/SettingsScreen';
 import { stopSpeaking } from './src/speech';
+import { TypedCheck } from './src/TypedCheck';
 import { C, PrimaryButton, SecondaryButton } from './src/ui';
 
 type Photo = { uri: string; width: number; height: number };
+// 'solve': photo of a question. 'check': photo of the question plus the student's own work.
+type Mode = 'solve' | 'check';
 type Stage = 'home' | 'preview' | 'loading' | 'result' | 'history' | 'historyItem' | 'settings';
 
 export default function App() {
   const [lang, setLang] = useState<Language>('nl');
   const [level, setLevel] = useState<SchoolLevel | null>(null);
   const [stage, setStage] = useState<Stage>('home');
+  const [mode, setMode] = useState<Mode>('solve');
   const [photo, setPhoto] = useState<Photo | null>(null);
   const [note, setNote] = useState('');
   const [solution, setSolution] = useState<Solution | null>(null);
@@ -58,6 +64,8 @@ export default function App() {
   // Follow-up chat for the question just solved, and its history entry id.
   const [chat, setChat] = useState<ChatMessage[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
+  // Feedback on the student's own answer (from a photo check or the typed check).
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
   const scrollRef = useRef<ScrollViewInstance>(null);
   const s = t(lang);
 
@@ -79,11 +87,11 @@ export default function App() {
     saveSettings({ language: lang, level: next });
   }
 
-  // Keep the saved history entry in sync with the chat. The entry is created
-  // in the background, so this also catches messages sent before it existed.
+  // Keep the saved history entry in sync with the chat and feedback. The entry
+  // is created in the background, so this also catches changes made before it existed.
   useEffect(() => {
-    if (currentId) updateChat(currentId, chat).then(setHistory);
-  }, [currentId, chat]);
+    if (currentId) updateItem(currentId, { chat, check: feedback }).then(setHistory);
+  }, [currentId, chat, feedback]);
 
   // Stop reading aloud when the student leaves a screen.
   useEffect(() => {
@@ -106,7 +114,15 @@ export default function App() {
     return () => sub.remove();
   }, [stage]);
 
-  async function pick(fromCamera: boolean) {
+  function startCheck() {
+    Alert.alert(s.checkMine, s.checkIntro, [
+      { text: `📷  ${s.takePhoto}`, onPress: () => pick(true, 'check') },
+      { text: `🖼️  ${s.pickPhoto}`, onPress: () => pick(false, 'check') },
+      { text: s.cancel, style: 'cancel' },
+    ]);
+  }
+
+  async function pick(fromCamera: boolean, nextMode: Mode = 'solve') {
     if (fromCamera) {
       const perm = await ImagePicker.requestCameraPermissionsAsync();
       if (!perm.granted) {
@@ -124,6 +140,7 @@ export default function App() {
       : await ImagePicker.launchImageLibraryAsync(options);
     if (result.canceled || !result.assets[0]) return;
     const a = result.assets[0];
+    setMode(nextMode);
     setPhoto({ uri: a.uri, width: a.width, height: a.height });
     setStage('preview');
   }
@@ -132,9 +149,14 @@ export default function App() {
     if (!photo) return;
     setStage('loading');
     let result: Solution;
+    let check: Feedback | null = null;
     try {
       const base64 = await prepareImage(photo.uri, photo.width, photo.height);
-      result = await solveQuestion(base64, lang, level, note);
+      if (mode === 'check') {
+        ({ solution: result, feedback: check } = await checkPhoto(base64, lang, level, note));
+      } else {
+        result = await solveQuestion(base64, lang, level, note);
+      }
     } catch (e) {
       const code = e instanceof SolveError ? e.code : 'unknown';
       Alert.alert('HuiswerkBuddy', s.errors[code] ?? s.errors.unknown);
@@ -142,12 +164,13 @@ export default function App() {
       return;
     }
     setSolution(result);
+    setFeedback(result.readable ? check : null);
     setStage('result');
 
     // Only keep questions that were actually answered. Saving is best-effort:
     // a storage problem should never hide the answer from the student.
     if (result.readable) {
-      addToHistory(photo, result, lang, level, note)
+      addToHistory(photo, result, lang, level, note, check)
         .then(({ item, items }) => {
           setHistory(items);
           setCurrentId(item.id);
@@ -161,7 +184,9 @@ export default function App() {
     setNote('');
     setSolution(null);
     setChat([]);
+    setFeedback(null);
     setCurrentId(null);
+    setMode('solve');
     setStage('home');
   }
 
@@ -178,7 +203,7 @@ export default function App() {
   function changeOpenItemChat(next: ChatMessage[]) {
     if (!openItem) return;
     setOpenItem({ ...openItem, chat: next });
-    updateChat(openItem.id, next).then(setHistory);
+    updateItem(openItem.id, { chat: next, check: openItem.check }).then(setHistory);
     scrollToLatest();
   }
 
@@ -285,6 +310,7 @@ export default function App() {
             )}
             <PrimaryButton label={`📷  ${s.takePhoto}`} onPress={() => pick(true)} />
             <SecondaryButton label={`🖼️  ${s.pickPhoto}`} onPress={() => pick(false)} />
+            <SecondaryButton label={`✍️  ${s.checkMine}`} onPress={startCheck} />
           </View>
         )}
 
@@ -302,20 +328,25 @@ export default function App() {
               {stage === 'loading' ? (
                 <View style={styles.loading}>
                   <ActivityIndicator size="large" color={C.primary} />
-                  <Text style={styles.loadingText}>{s.thinking}</Text>
+                  <Text style={styles.loadingText}>
+                    {mode === 'check' ? s.checking : s.thinking}
+                  </Text>
                 </View>
               ) : (
                 <>
                   <TextInput
                     value={note}
                     onChangeText={setNote}
-                    placeholder={s.notePlaceholder}
+                    placeholder={mode === 'check' ? s.checkNotePlaceholder : s.notePlaceholder}
                     placeholderTextColor={C.muted}
                     style={styles.input}
                     maxLength={500}
                     multiline
                   />
-                  <PrimaryButton label={`✨  ${s.solve}`} onPress={solve} />
+                  <PrimaryButton
+                    label={mode === 'check' ? `✅  ${s.check}` : `✨  ${s.solve}`}
+                    onPress={solve}
+                  />
                   <SecondaryButton label={s.retake} onPress={reset} />
                 </>
               )}
@@ -348,6 +379,19 @@ export default function App() {
                 solution={solution}
                 s={s}
                 language={lang}
+                feedback={feedback}
+                beforeReveal={
+                  mode === 'solve' && (
+                    <TypedCheck
+                      solution={solution}
+                      language={lang}
+                      level={level}
+                      s={s}
+                      hasFeedback={!!feedback}
+                      onFeedback={setFeedback}
+                    />
+                  )
+                }
                 footer={
                   <FollowUpChat
                     solution={solution}
@@ -394,6 +438,7 @@ export default function App() {
                 solution={openItem.solution}
                 s={s}
                 language={openItem.language}
+                feedback={openItem.check}
                 photoUri={openItem.thumbUri}
                 note={openItem.note}
                 startRevealed

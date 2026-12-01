@@ -1,7 +1,7 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 
-import type { ChatMessage, Language, Solution } from './api';
+import type { ChatMessage, Feedback, Language, Solution } from './api';
 import type { SchoolLevel } from './settings';
 
 // History lives only on the student's device: one JSON index plus a small
@@ -18,6 +18,8 @@ export type HistoryItem = {
   solution: Solution;
   /** Follow-up conversation about this question. */
   chat?: ChatMessage[];
+  /** Latest feedback on the student's own answer, if they had it checked. */
+  check?: Feedback | null;
 };
 
 const MAX_ITEMS = 100;
@@ -81,6 +83,7 @@ export async function addToHistory(
   language: Language,
   level: SchoolLevel | null,
   note?: string,
+  check?: Feedback | null,
 ): Promise<{ item: HistoryItem; items: HistoryItem[] }> {
   ensureStorage();
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -100,6 +103,7 @@ export async function addToHistory(
     note: note?.trim() || undefined,
     thumbUri: thumb.uri,
     solution,
+    check: check ?? null,
   };
 
   const next = [item, ...items];
@@ -109,8 +113,11 @@ export async function addToHistory(
   return { item, items };
 }
 
-export async function updateChat(id: string, chat: ChatMessage[]): Promise<HistoryItem[]> {
-  items = items.map((i) => (i.id === id ? { ...i, chat } : i));
+export async function updateItem(
+  id: string,
+  patch: Pick<HistoryItem, 'chat' | 'check'>,
+): Promise<HistoryItem[]> {
+  items = items.map((i) => (i.id === id ? { ...i, ...patch } : i));
   await persist();
   return items;
 }

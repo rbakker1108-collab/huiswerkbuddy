@@ -53,9 +53,16 @@ Scan the QR code with the Expo Go app on your phone (phone and computer on the s
    chat reply has a 🔊 button that reads it aloud with the phone's built-in voice
    (`expo-speech`, Dutch or English). Math symbols are spoken as words, e.g.
    "x^2" → "x kwadraat". Tap ⏹ to stop.
-8. Every answered question is saved to the **history** (🕘 button on the home screen):
+8. **Check my answer**, in two ways (`/api/check`):
+   - *Photo:* "Controleer mijn antwoord" on the home screen. The student photographs the
+     question with their own work and gets a verdict (goed / bijna goed / nog niet goed),
+     what went well, where each mistake is, and a hint to fix it. The correct solution is
+     only shown after tapping "Toon juiste uitwerking".
+   - *Typed:* on the hint screen the student can type their answer and have it checked
+     against the solution before revealing it (max 5 checks per question).
+9. Every answered question is saved to the **history** (🕘 button on the home screen):
    a searchable list with a thumbnail, subject, question and answer. Tap one to see the
-   full explanation and chat again, or delete it. History is stored only on the device
+   full explanation, feedback and chat again, or delete it. History is stored only on the device
    (`history.json` plus thumbnails in the app's document folder), up to 100 questions.
 
 ## Before publishing

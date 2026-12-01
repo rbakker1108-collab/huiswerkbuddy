@@ -72,9 +72,15 @@ export function HistoryList({ items, s, onOpen, onClearAll }: Props) {
             <Text style={styles.question} numberOfLines={2}>
               {item.solution.question}
             </Text>
-            <Text style={styles.answer} numberOfLines={1}>
-              ✅ {item.solution.answer}
-            </Text>
+            {item.check ? (
+              <Text style={styles.answer} numberOfLines={1}>
+                {s.yourAnswer}: {s.verdicts[item.check.verdict] ?? ''}
+              </Text>
+            ) : (
+              <Text style={styles.answer} numberOfLines={1}>
+                ✅ {item.solution.answer}
+              </Text>
+            )}
           </View>
         </Pressable>
       )}

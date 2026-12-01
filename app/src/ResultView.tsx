@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 
-import type { Language, Solution } from './api';
+import type { Feedback, Language, Solution } from './api';
+import { FeedbackView } from './FeedbackView';
 import { SpeakButton } from './SpeakButton';
 import type { t } from './i18n';
 import { C, Card, PrimaryButton, SubjectChip, ui } from './ui';
@@ -17,6 +18,10 @@ type Props = {
   startRevealed?: boolean;
   /** Shown under the answer once it is revealed (the follow-up chat). */
   footer?: React.ReactNode;
+  /** Feedback on the student's own answer (photo or typed check). */
+  feedback?: Feedback | null;
+  /** Shown above the reveal button while the answer is hidden (typed check). */
+  beforeReveal?: React.ReactNode;
 };
 
 export function ResultView({
@@ -27,8 +32,11 @@ export function ResultView({
   note,
   startRevealed,
   footer,
+  feedback,
+  beforeReveal,
 }: Props) {
-  const [revealed, setRevealed] = useState(startRevealed || !solution.hint);
+  // Hide the answer while there's a hint to try first, or feedback to act on.
+  const [revealed, setRevealed] = useState(startRevealed || (!solution.hint && !feedback));
   const speak = (id: string, text: string, color?: string) => (
     <SpeakButton id={`result-${id}`} text={text} language={language} color={color} />
   );
@@ -61,8 +69,13 @@ export function ResultView({
           {!revealed && <Text style={styles.tryFirst}>{s.tryFirst}</Text>}
         </Card>
       )}
+      {!!feedback && <FeedbackView feedback={feedback} s={s} language={language} />}
+      {!revealed && beforeReveal}
       {!revealed ? (
-        <PrimaryButton label={`👀  ${s.showAnswer}`} onPress={() => setRevealed(true)} />
+        <PrimaryButton
+          label={`👀  ${feedback ? s.showSolution : s.showAnswer}`}
+          onPress={() => setRevealed(true)}
+        />
       ) : (
         <>
           <Card
