@@ -1,7 +1,7 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 
-import type { Language, Solution } from './api';
+import type { ChatMessage, Language, Solution } from './api';
 
 // History lives only on the student's device: one JSON index plus a small
 // thumbnail per question. Nothing is uploaded or synced.
@@ -13,6 +13,8 @@ export type HistoryItem = {
   note?: string;
   thumbUri: string;
   solution: Solution;
+  /** Follow-up conversation about this question. */
+  chat?: ChatMessage[];
 };
 
 const MAX_ITEMS = 100;
@@ -20,6 +22,11 @@ const THUMB_WIDTH = 320;
 
 const historyDir = new Directory(Paths.document, 'history');
 const indexFile = new File(Paths.document, 'history.json');
+
+// Single in-memory copy, so callers never work with a stale list.
+let items: HistoryItem[] = [];
+// Writes run one after another so a slow write can't overwrite a newer one.
+let writeQueue: Promise<void> = Promise.resolve();
 
 function thumbFile(id: string) {
   return new File(historyDir, `${id}.jpg`);
@@ -29,23 +36,15 @@ function ensureStorage() {
   if (!historyDir.exists) historyDir.create({ intermediates: true });
 }
 
-export async function loadHistory(): Promise<HistoryItem[]> {
-  try {
-    if (!indexFile.exists) return [];
-    const items = JSON.parse(await indexFile.text());
-    if (!Array.isArray(items)) return [];
-    // On iOS the app container path can change between app updates, so never
-    // trust a stored absolute path: rebuild it from the item id.
-    return (items as HistoryItem[]).map((i) => ({ ...i, thumbUri: thumbFile(i.id).uri }));
-  } catch {
-    // A corrupt index shouldn't break the app; start fresh.
-    return [];
-  }
-}
-
-async function saveIndex(items: HistoryItem[]) {
-  if (!indexFile.exists) indexFile.create();
-  await indexFile.write(JSON.stringify(items));
+function persist(): Promise<void> {
+  const snapshot = JSON.stringify(items);
+  writeQueue = writeQueue
+    .then(async () => {
+      if (!indexFile.exists) indexFile.create();
+      await indexFile.write(snapshot);
+    })
+    .catch((err) => console.warn('Could not write history', err));
+  return writeQueue;
 }
 
 function deleteThumb(item: HistoryItem) {
@@ -57,14 +56,28 @@ function deleteThumb(item: HistoryItem) {
   }
 }
 
-/** Saves a solved question and returns the updated, newest-first list. */
+export async function loadHistory(): Promise<HistoryItem[]> {
+  try {
+    if (!indexFile.exists) return (items = []);
+    const parsed = JSON.parse(await indexFile.text());
+    if (!Array.isArray(parsed)) return (items = []);
+    // On iOS the app container path can change between app updates, so never
+    // trust a stored absolute path: rebuild it from the item id.
+    items = (parsed as HistoryItem[]).map((i) => ({ ...i, thumbUri: thumbFile(i.id).uri }));
+  } catch {
+    // A corrupt index shouldn't break the app; start fresh.
+    items = [];
+  }
+  return items;
+}
+
+/** Saves a solved question; returns the new item and the updated list. */
 export async function addToHistory(
-  current: HistoryItem[],
   photo: { uri: string; width: number },
   solution: Solution,
   language: Language,
   note?: string,
-): Promise<HistoryItem[]> {
+): Promise<{ item: HistoryItem; items: HistoryItem[] }> {
   ensureStorage();
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -84,26 +97,30 @@ export async function addToHistory(
     solution,
   };
 
-  const next = [item, ...current];
+  const next = [item, ...items];
   next.slice(MAX_ITEMS).forEach(deleteThumb);
-  const trimmed = next.slice(0, MAX_ITEMS);
-  await saveIndex(trimmed);
-  return trimmed;
+  items = next.slice(0, MAX_ITEMS);
+  await persist();
+  return { item, items };
 }
 
-export async function removeFromHistory(
-  current: HistoryItem[],
-  id: string,
-): Promise<HistoryItem[]> {
-  const item = current.find((i) => i.id === id);
+export async function updateChat(id: string, chat: ChatMessage[]): Promise<HistoryItem[]> {
+  items = items.map((i) => (i.id === id ? { ...i, chat } : i));
+  await persist();
+  return items;
+}
+
+export async function removeFromHistory(id: string): Promise<HistoryItem[]> {
+  const item = items.find((i) => i.id === id);
   if (item) deleteThumb(item);
-  const next = current.filter((i) => i.id !== id);
-  await saveIndex(next);
-  return next;
+  items = items.filter((i) => i.id !== id);
+  await persist();
+  return items;
 }
 
-export async function clearHistory(current: HistoryItem[]): Promise<HistoryItem[]> {
-  current.forEach(deleteThumb);
-  await saveIndex([]);
-  return [];
+export async function clearHistory(): Promise<HistoryItem[]> {
+  items.forEach(deleteThumb);
+  items = [];
+  await persist();
+  return items;
 }

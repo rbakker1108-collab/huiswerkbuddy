@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -8,6 +8,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  type ScrollViewInstance,
   StyleSheet,
   Text,
   TextInput,
@@ -18,6 +19,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 
 import {
+  ChatMessage,
   Language,
   Solution,
   SolveError,
@@ -30,7 +32,9 @@ import {
   clearHistory,
   loadHistory,
   removeFromHistory,
+  updateChat,
 } from './src/history';
+import { FollowUpChat } from './src/FollowUpChat';
 import { HistoryList } from './src/HistoryList';
 import { ResultView } from './src/ResultView';
 import { t } from './src/i18n';
@@ -47,11 +51,22 @@ export default function App() {
   const [solution, setSolution] = useState<Solution | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [openItem, setOpenItem] = useState<HistoryItem | null>(null);
+  // Follow-up chat for the question just solved, and its history entry id.
+  const [chat, setChat] = useState<ChatMessage[]>([]);
+  const [currentId, setCurrentId] = useState<string | null>(null);
+  const scrollRef = useRef<ScrollViewInstance>(null);
   const s = t(lang);
 
   useEffect(() => {
     loadHistory().then(setHistory);
   }, []);
+
+  // Keep the saved history entry in sync with the chat. The entry is created
+  // in the background, so this also catches messages sent before it existed.
+  useEffect(() => {
+    if (currentId) updateChat(currentId, chat).then(setHistory);
+  }, [currentId, chat]);
+
 
   // Android hardware back button: step back through history screens.
   useEffect(() => {
@@ -110,8 +125,11 @@ export default function App() {
     // Only keep questions that were actually answered. Saving is best-effort:
     // a storage problem should never hide the answer from the student.
     if (result.readable) {
-      addToHistory(history, photo, result, lang, note)
-        .then(setHistory)
+      addToHistory(photo, result, lang, note)
+        .then(({ item, items }) => {
+          setHistory(items);
+          setCurrentId(item.id);
+        })
         .catch((err) => console.warn('Could not save history', err));
     }
   }
@@ -120,7 +138,26 @@ export default function App() {
     setPhoto(null);
     setNote('');
     setSolution(null);
+    setChat([]);
+    setCurrentId(null);
     setStage('home');
+  }
+
+  // Bring the newest chat message into view.
+  function scrollToLatest() {
+    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 50);
+  }
+
+  function changeChat(next: ChatMessage[]) {
+    setChat(next);
+    scrollToLatest();
+  }
+
+  function changeOpenItemChat(next: ChatMessage[]) {
+    if (!openItem) return;
+    setOpenItem({ ...openItem, chat: next });
+    updateChat(openItem.id, next).then(setHistory);
+    scrollToLatest();
   }
 
   function confirmDelete(item: HistoryItem) {
@@ -130,7 +167,7 @@ export default function App() {
         text: s.delete,
         style: 'destructive',
         onPress: async () => {
-          setHistory(await removeFromHistory(history, item.id));
+          setHistory(await removeFromHistory(item.id));
           setOpenItem(null);
           setStage('history');
         },
@@ -144,7 +181,7 @@ export default function App() {
       {
         text: s.clearAll,
         style: 'destructive',
-        onPress: async () => setHistory(await clearHistory(history)),
+        onPress: async () => setHistory(await clearHistory()),
       },
     ]);
   }
@@ -251,10 +288,31 @@ export default function App() {
         )}
 
         {stage === 'result' && solution && (
-          <ScrollView contentContainerStyle={styles.scroll}>
-            <ResultView solution={solution} s={s} />
-            <PrimaryButton label={`📷  ${s.newQuestion}`} onPress={reset} />
-          </ScrollView>
+          <KeyboardAvoidingView
+            style={{ flex: 1 }}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          >
+            <ScrollView
+              ref={scrollRef}
+              contentContainerStyle={styles.scroll}
+              keyboardShouldPersistTaps="handled"
+            >
+              <ResultView
+                solution={solution}
+                s={s}
+                footer={
+                  <FollowUpChat
+                    solution={solution}
+                    language={lang}
+                    s={s}
+                    chat={chat}
+                    onChatChange={changeChat}
+                  />
+                }
+              />
+              <PrimaryButton label={`📷  ${s.newQuestion}`} onPress={reset} />
+            </ScrollView>
+          </KeyboardAvoidingView>
         )}
 
         {stage === 'history' && (
@@ -273,19 +331,39 @@ export default function App() {
         )}
 
         {stage === 'historyItem' && openItem && (
-          <ScrollView contentContainerStyle={styles.scroll}>
-            <ResultView
-              solution={openItem.solution}
-              s={s}
-              photoUri={openItem.thumbUri}
-              note={openItem.note}
-            />
-            <SecondaryButton
-              label={`🗑️  ${s.delete}`}
-              onPress={() => confirmDelete(openItem)}
-              color={C.danger}
-            />
-          </ScrollView>
+          <KeyboardAvoidingView
+            style={{ flex: 1 }}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          >
+            <ScrollView
+              ref={scrollRef}
+              contentContainerStyle={styles.scroll}
+              keyboardShouldPersistTaps="handled"
+            >
+              <ResultView
+                key={openItem.id}
+                solution={openItem.solution}
+                s={s}
+                photoUri={openItem.thumbUri}
+                note={openItem.note}
+                startRevealed
+                footer={
+                  <FollowUpChat
+                    solution={openItem.solution}
+                    language={openItem.language}
+                    s={s}
+                    chat={openItem.chat ?? []}
+                    onChatChange={changeOpenItemChat}
+                  />
+                }
+              />
+              <SecondaryButton
+                label={`🗑️  ${s.delete}`}
+                onPress={() => confirmDelete(openItem)}
+                color={C.danger}
+              />
+            </ScrollView>
+          </KeyboardAvoidingView>
         )}
       </SafeAreaView>
     </SafeAreaProvider>

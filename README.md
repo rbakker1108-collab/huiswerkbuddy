@@ -38,10 +38,16 @@ Scan the QR code with the Expo Go app on your phone (phone and computer on the s
 2. The app resizes it (max 1568 px long side, JPEG) and POSTs it to `/api/solve`.
 3. The server sends the image to Claude with a tutor system prompt and a structured-output
    schema: `subject`, `question`, `answer`, `explanation`, `steps[]`, `tip`, `readable`.
-4. The app shows the result as cards. The UI and explanations can be in Dutch (NL) or English (EN).
-5. Every answered question is saved to the **history** (🕘 button on the home screen):
+4. **Hint first:** the student sees the question and a hint that doesn't give the answer away,
+   and taps "Toon antwoord" to reveal the answer, explanation, steps and tip.
+5. **Follow-up questions:** below the answer the student can ask questions in a chat
+   (or tap "Leg het simpeler uit", "Geef een ander voorbeeld", …). The app sends the
+   question and explanation as text to `/api/followup`, not the photo again. Max 10
+   follow-ups per question.
+6. The app shows the result as cards. The UI and explanations can be in Dutch (NL) or English (EN).
+7. Every answered question is saved to the **history** (🕘 button on the home screen):
    a searchable list with a thumbnail, subject, question and answer. Tap one to see the
-   full explanation again, or delete it. History is stored only on the device
+   full explanation and chat again, or delete it. History is stored only on the device
    (`history.json` plus thumbnails in the app's document folder), up to 100 questions.
 
 ## Before publishing

@@ -6,6 +6,8 @@ export type Solution = {
   readable: boolean;
   subject: string;
   question: string;
+  /** Optional: history items saved before hints existed don't have one. */
+  hint?: string;
   answer: string;
   explanation: string;
   steps: string[];
@@ -19,11 +21,7 @@ const APP_TOKEN = process.env.EXPO_PUBLIC_APP_TOKEN ?? '';
 // upload time and tokens.
 const MAX_SIDE = 1568;
 
-export async function prepareImage(
-  uri: string,
-  width: number,
-  height: number,
-): Promise<string> {
+export async function prepareImage(uri: string, width: number, height: number): Promise<string> {
   const ctx = ImageManipulator.manipulate(uri);
   const longest = Math.max(width, height);
   if (longest > MAX_SIDE) {
@@ -50,25 +48,46 @@ export async function solveQuestion(
   language: Language,
   note?: string,
 ): Promise<Solution> {
+  const body = await post('/api/solve', {
+    imageBase64,
+    mediaType: 'image/jpeg',
+    language,
+    note: note?.trim() || undefined,
+  });
+  return body as Solution;
+}
+
+export type ChatMessage = { role: 'user' | 'assistant'; content: string };
+
+export async function askFollowUp(
+  solution: Solution,
+  messages: ChatMessage[],
+  language: Language,
+): Promise<string> {
+  const { subject, question, answer, explanation, steps, tip } = solution;
+  const body = await post('/api/followup', {
+    language,
+    context: { subject, question, answer, explanation, steps, tip },
+    messages,
+  });
+  return body.reply as string;
+}
+
+async function post(path: string, payload: unknown) {
   let res: Response;
   try {
-    res = await fetch(`${API_URL}/api/solve`, {
+    res = await fetch(`${API_URL}${path}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(APP_TOKEN ? { 'x-app-token': APP_TOKEN } : {}),
       },
-      body: JSON.stringify({
-        imageBase64,
-        mediaType: 'image/jpeg',
-        language,
-        note: note?.trim() || undefined,
-      }),
+      body: JSON.stringify(payload),
     });
   } catch {
     throw new SolveError('network');
   }
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new SolveError(body.error ?? 'unknown');
-  return body as Solution;
+  return body;
 }
