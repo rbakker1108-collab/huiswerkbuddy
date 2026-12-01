@@ -3,6 +3,7 @@ import type { Response } from "express";
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
+import { partialParse } from "@anthropic-ai/sdk/_vendor/partial-json-parser/parser";
 
 // Reads ANTHROPIC_API_KEY from the environment. The key stays on the server,
 // never inside the mobile app.
@@ -158,7 +159,8 @@ const Feedback = {
 };
 
 const TypedFeedback = z.object(Feedback);
-const PhotoCheck = z.object({ ...Transcription, ...Worked, ...Feedback });
+// Feedback before the worked solution, so it streams to the student first.
+const PhotoCheck = z.object({ ...Transcription, ...Feedback, ...Worked });
 
 const CHECK_PROMPT = `${TUTOR_PERSONA}
 
@@ -242,7 +244,16 @@ const FollowUpRequest = z.object({
 });
 
 // ---------------------------------------------------------------------------
-// Claude calls
+// Claude calls, streamed to the app
+//
+// Every endpoint answers with newline-delimited JSON (one event per line):
+//   {"type":"status","status":"thinking"|"writing"}
+//   {"type":"partial","data":{...}}   structured answers: the object so far
+//   {"type":"delta","text":"..."}     follow-up chat: the next piece of text
+//   {"type":"reset"}                  a fallback model restarted the answer
+//   {"type":"done","data":{...}}      the complete, validated answer
+//   {"type":"error","error":"busy"}   something went wrong mid-stream
+// Requests that fail validation still get a plain JSON 4xx response.
 // ---------------------------------------------------------------------------
 
 const COMMON = {
@@ -253,6 +264,9 @@ const COMMON = {
   fallbacks: "default" as const,
 };
 
+// How often to send a partial snapshot of a structured answer.
+const PARTIAL_INTERVAL_MS = 80;
+
 function imageBlock(p: { imageBase64: string; mediaType: z.infer<typeof Photo.mediaType> }) {
   return {
     type: "image" as const,
@@ -260,48 +274,158 @@ function imageBlock(p: { imageBase64: string; mediaType: z.infer<typeof Photo.me
   };
 }
 
-/** Calls Claude with a structured-output schema and sends the parsed JSON. */
-async function respondStructured<S extends z.ZodType>(
+type Event =
+  | { type: "status"; status: "thinking" | "writing" }
+  | { type: "partial"; data: unknown }
+  | { type: "delta"; text: string }
+  | { type: "reset" }
+  | { type: "done"; data: unknown }
+  | { type: "error"; error: string };
+
+function startEvents(res: Response) {
+  res.status(200);
+  res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("X-Accel-Buffering", "no"); // stop proxies such as nginx from buffering
+  res.flushHeaders();
+  return (event: Event) => {
+    if (!res.writableEnded) res.write(JSON.stringify(event) + "\n");
+  };
+}
+
+/** Text the model wrote after the last fallback switch (a declined model's partial output is dropped). */
+function finalText(content: Anthropic.Beta.BetaContentBlock[]): string {
+  const lastFallback = content.map((b) => b.type).lastIndexOf("fallback");
+  return content
+    .slice(lastFallback + 1)
+    .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text")
+    .map((b) => b.text)
+    .join("");
+}
+
+/**
+ * Streams one Claude call to the app. `onText` receives each text delta;
+ * `finish` turns the final text into the "done" payload (or null if invalid).
+ */
+async function streamClaude(
+  res: Response,
+  params: Anthropic.Beta.Messages.MessageCreateParamsNonStreaming,
+  onText: (text: string, send: (e: Event) => void) => void,
+  onReset: () => void,
+  finish: (text: string) => unknown | null,
+) {
+  const send = startEvents(res);
+  const stream = client.beta.messages.stream(params);
+  // Stop paying for tokens nobody will see when the student leaves the screen.
+  res.on("close", () => {
+    if (!res.writableFinished) stream.abort();
+  });
+
+  stream.on("streamEvent", (event) => {
+    if (event.type === "content_block_start") {
+      const type = event.content_block.type;
+      if (type === "thinking" || type === "redacted_thinking") {
+        send({ type: "status", status: "thinking" });
+      } else if (type === "fallback") {
+        onReset();
+        send({ type: "reset" });
+      } else if (type === "text") {
+        send({ type: "status", status: "writing" });
+      }
+    } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+      onText(event.delta.text, send);
+    }
+  });
+
+  try {
+    const message = await stream.finalMessage();
+    if (message.stop_reason === "refusal") {
+      send({ type: "error", error: "refused" });
+    } else if (message.stop_reason === "max_tokens") {
+      send({ type: "error", error: "incomplete_answer" });
+    } else {
+      const data = finish(finalText(message.content));
+      send(data ? { type: "done", data } : { type: "error", error: "incomplete_answer" });
+    }
+  } catch (error) {
+    if (!res.writableEnded && !stream.aborted) send({ type: "error", error: errorInfo(error).code });
+  } finally {
+    res.end();
+  }
+}
+
+/**
+ * The zod schema as a plain JSON-schema output format. We leave out the SDK's
+ * auto-parse step: it throws on any mismatch (for example the partial output
+ * of a declined request), and we validate the final text ourselves.
+ */
+function jsonFormat(schema: z.ZodType): Anthropic.Beta.BetaJSONOutputFormat {
+  const { parse: _autoParse, ...format } = betaZodOutputFormat(schema);
+  return format;
+}
+
+/** Structured answer: sends partial snapshots of the JSON object as it is written. */
+async function streamStructured<S extends z.ZodType>(
   res: Response,
   schema: S,
   system: string,
   content: Anthropic.Beta.BetaContentBlockParam[],
 ) {
-  try {
-    const response = await client.beta.messages.parse({
+  let buffer = "";
+  let timer: NodeJS.Timeout | null = null;
+  let sendLater: ((e: Event) => void) | null = null;
+
+  const flush = () => {
+    timer = null;
+    try {
+      const data = partialParse(buffer);
+      if (data && typeof data === "object") sendLater?.({ type: "partial", data });
+    } catch {
+      // Not parseable yet; the next delta will fix that.
+    }
+  };
+
+  await streamClaude(
+    res,
+    {
       ...COMMON,
       // Opus 5.5 defaults to "medium"; set explicitly so behaviour is stable.
-      output_config: { effort: "medium", format: betaZodOutputFormat(schema) },
+      output_config: { effort: "medium", format: jsonFormat(schema) },
       system,
       messages: [{ role: "user", content }],
-    });
-    if (response.stop_reason === "refusal") {
-      res.status(422).json({ error: "refused" });
-      return;
-    }
-    if (response.stop_reason === "max_tokens" || !response.parsed_output) {
-      res.status(502).json({ error: "incomplete_answer" });
-      return;
-    }
-    res.json(response.parsed_output);
-  } catch (error) {
-    sendApiError(res, error);
-  }
+    },
+    (text, send) => {
+      buffer += text;
+      sendLater = send;
+      timer ??= setTimeout(flush, PARTIAL_INTERVAL_MS);
+    },
+    () => {
+      buffer = "";
+    },
+    (text) => {
+      if (timer) clearTimeout(timer);
+      try {
+        const parsed = schema.safeParse(JSON.parse(text));
+        return parsed.success ? parsed.data : null;
+      } catch {
+        return null;
+      }
+    },
+  );
 }
 
-function sendApiError(res: Response, error: unknown) {
-  if (error instanceof Anthropic.RateLimitError) {
-    res.status(429).json({ error: "busy" });
-  } else if (error instanceof Anthropic.BadRequestError) {
+function errorInfo(error: unknown): { status: number; code: string } {
+  if (error instanceof Anthropic.RateLimitError) return { status: 429, code: "busy" };
+  if (error instanceof Anthropic.BadRequestError) {
     console.error("Bad request:", error.message);
-    res.status(400).json({ error: "bad_image" });
-  } else if (error instanceof Anthropic.APIError) {
-    console.error(`API error ${error.status}:`, error.message);
-    res.status(502).json({ error: "upstream" });
-  } else {
-    console.error(error);
-    res.status(500).json({ error: "internal" });
+    return { status: 400, code: "bad_image" };
   }
+  if (error instanceof Anthropic.APIError) {
+    console.error(`API error ${error.status}:`, error.message);
+    return { status: 502, code: "upstream" };
+  }
+  console.error(error);
+  return { status: 500, code: "internal" };
 }
 
 function studentNote(note?: string) {
@@ -335,7 +459,7 @@ app.post("/api/solve", async (req, res) => {
     return;
   }
   const { language, level, note } = parsed.data;
-  await respondStructured(res, Solution, SOLVE_PROMPT, [
+  await streamStructured(res, Solution, SOLVE_PROMPT, [
     imageBlock(parsed.data),
     {
       type: "text",
@@ -355,14 +479,14 @@ app.post("/api/check", async (req, res) => {
   const intro = `${describeLevel(body.level)}\nWrite everything for the student in ${LANG_NAMES[body.language]}.`;
 
   if (body.mode === "photo") {
-    await respondStructured(res, PhotoCheck, CHECK_PROMPT + CHECK_PHOTO_EXTRA, [
+    await streamStructured(res, PhotoCheck, CHECK_PROMPT + CHECK_PHOTO_EXTRA, [
       imageBlock(body),
       { type: "text", text: intro + studentNote(body.note) },
     ]);
     return;
   }
 
-  await respondStructured(res, TypedFeedback, CHECK_PROMPT, [
+  await streamStructured(res, TypedFeedback, CHECK_PROMPT, [
     {
       type: "text",
       text: `${intro}
@@ -377,7 +501,7 @@ ${body.studentAnswer}
   ]);
 });
 
-// Chat about a question that was already solved or checked.
+// Chat about a question that was already solved or checked; streamed as text.
 app.post("/api/followup", async (req, res) => {
   const parsed = FollowUpRequest.safeParse(req.body);
   if (!parsed.success) {
@@ -390,33 +514,20 @@ Reply in ${LANG_NAMES[language]}.
 
 ${homeworkXml(context)}`;
 
-  try {
-    const response = await client.beta.messages.create({
+  await streamClaude(
+    res,
+    {
       ...COMMON,
       output_config: { effort: "medium" },
       system: FOLLOWUP_PROMPT,
       // The context goes in its own user turn ahead of the chat; consecutive
       // user turns are merged by the API.
       messages: [{ role: "user", content: contextText }, ...messages],
-    });
-
-    if (response.stop_reason === "refusal") {
-      res.status(422).json({ error: "refused" });
-      return;
-    }
-    const reply = response.content
-      .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text")
-      .map((b) => b.text)
-      .join("")
-      .trim();
-    if (!reply) {
-      res.status(502).json({ error: "incomplete_answer" });
-      return;
-    }
-    res.json({ reply });
-  } catch (error) {
-    sendApiError(res, error);
-  }
+    },
+    (text, send) => send({ type: "delta", text }),
+    () => {},
+    (text) => (text.trim() ? { reply: text.trim() } : null),
+  );
 });
 
 app.listen(PORT, () => {

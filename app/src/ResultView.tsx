@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
 
 import type { Feedback, Language, Solution } from './api';
 import { FeedbackView } from './FeedbackView';
@@ -22,6 +22,8 @@ type Props = {
   feedback?: Feedback | null;
   /** Shown above the reveal button while the answer is hidden (typed check). */
   beforeReveal?: React.ReactNode;
+  /** The answer is still streaming in: fields fill up as they arrive. */
+  streaming?: boolean;
 };
 
 export function ResultView({
@@ -34,9 +36,11 @@ export function ResultView({
   footer,
   feedback,
   beforeReveal,
+  streaming,
 }: Props) {
-  // Hide the answer while there's a hint to try first, or feedback to act on.
-  const [revealed, setRevealed] = useState(startRevealed || (!solution.hint && !feedback));
+  // New answers always start hidden behind the hint or the feedback. (Decided
+  // up front: while streaming, the hint may not have arrived yet.)
+  const [revealed, setRevealed] = useState(!!startRevealed);
   const speak = (id: string, text: string, color?: string) => (
     <SpeakButton id={`result-${id}`} text={text} language={language} color={color} />
   );
@@ -70,7 +74,7 @@ export function ResultView({
         </Card>
       )}
       {!!feedback && <FeedbackView feedback={feedback} s={s} language={language} />}
-      {!revealed && beforeReveal}
+      {!revealed && !streaming && beforeReveal}
       {!revealed ? (
         <PrimaryButton
           label={`👀  ${feedback ? s.showSolution : s.showAnswer}`}
@@ -111,8 +115,14 @@ export function ResultView({
               <Text style={[ui.body, { color: C.tipText }]}>{solution.tip}</Text>
             </Card>
           )}
-          {footer}
+          {!streaming && footer}
         </>
+      )}
+      {streaming && (
+        <View style={styles.writing}>
+          <ActivityIndicator color={C.primary} />
+          <Text style={styles.writingText}>{s.writing}</Text>
+        </View>
       )}
     </>
   );
@@ -121,6 +131,8 @@ export function ResultView({
 const styles = StyleSheet.create({
   photo: { width: '100%', height: 180, borderRadius: 12, backgroundColor: '#000' },
   tryFirst: { fontSize: 14, color: C.primary, fontWeight: '700' },
+  writing: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },
+  writingText: { color: C.muted, fontSize: 15 },
   note: { fontSize: 14, color: C.muted, fontStyle: 'italic' },
   answer: { fontSize: 20, lineHeight: 28, fontWeight: '800' },
   stepRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },

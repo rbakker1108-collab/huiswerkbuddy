@@ -65,6 +65,17 @@ Scan the QR code with the Expo Go app on your phone (phone and computer on the s
    full explanation, feedback and chat again, or delete it. History is stored only on the device
    (`history.json` plus thumbnails in the app's document folder), up to 100 questions.
 
+## Streaming
+
+All endpoints stream their answer as newline-delimited JSON (one event per line:
+`status`, `partial`, `delta`, `reset`, `done`, `error`; see the comment in `server/src/server.ts`).
+The app reads it with `expo/fetch`, shows the question and hint as soon as Claude has
+written them, and fills in the rest live. Follow-up replies appear word by word.
+Leaving the screen cancels the request, which also stops the Claude call on the server.
+
+If you deploy the server behind a proxy, make sure it doesn't buffer responses
+(the server already sends `X-Accel-Buffering: no` for nginx).
+
 ## Before publishing
 
 - Deploy the server (Render, Fly.io, Railway, …) over HTTPS, and set `APP_TOKEN` on the server

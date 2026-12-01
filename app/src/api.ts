@@ -1,3 +1,4 @@
+import { fetch as streamingFetch } from 'expo/fetch';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 
 import type { SchoolLevel } from './settings';
@@ -15,6 +16,19 @@ export type Solution = {
   steps: string[];
   tip: string;
 };
+
+export type Verdict = 'correct' | 'partly_correct' | 'incorrect' | 'no_answer_found';
+
+export type Feedback = {
+  /** Missing while the feedback is still streaming in. */
+  verdict?: Verdict;
+  summary: string;
+  whatWentWell: string;
+  mistakes: { where: string; what: string }[];
+  nextStep: string;
+};
+
+export type ChatMessage = { role: 'user' | 'assistant'; content: string };
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:3000';
 const APP_TOKEN = process.env.EXPO_PUBLIC_APP_TOKEN ?? '';
@@ -45,66 +59,104 @@ export class SolveError extends Error {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Turning (partial) server JSON into app types. While an answer streams in,
+// fields are missing or half-written, so every field gets a safe default.
+// ---------------------------------------------------------------------------
+
+const str = (v: unknown) => (typeof v === 'string' ? v : '');
+const strList = (v: unknown) =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+
+function toSolution(r: any): Solution {
+  return {
+    readable: r.readable !== false,
+    subject: str(r.subject),
+    question: str(r.question),
+    hint: typeof r.hint === 'string' ? r.hint : undefined,
+    answer: str(r.answer),
+    explanation: str(r.explanation),
+    steps: strList(r.steps),
+    tip: str(r.tip),
+  };
+}
+
+function toFeedback(r: any): Feedback {
+  return {
+    verdict: r.verdict,
+    summary: str(r.summary),
+    whatWentWell: str(r.whatWentWell),
+    mistakes: Array.isArray(r.mistakes)
+      ? r.mistakes
+          .filter((m: unknown) => m && typeof m === 'object')
+          .map((m: any) => ({ where: str(m.where), what: str(m.what) }))
+      : [],
+    nextStep: str(r.nextStep),
+  };
+}
+
+function toCheck(r: any): { solution: Solution; feedback: Feedback } {
+  const solution = toSolution(r);
+  // For an unreadable photo, the advice on retaking it is in the summary.
+  if (!solution.readable) solution.explanation = str(r.summary);
+  return { solution, feedback: toFeedback(r) };
+}
+
+function contextOf(s: Solution) {
+  const { subject, question, answer, explanation, steps, tip } = s;
+  return { subject, question, answer, explanation, steps, tip };
+}
+
+// ---------------------------------------------------------------------------
+// Endpoints. Each takes an optional callback that receives the answer so far.
+// ---------------------------------------------------------------------------
+
 export async function solveQuestion(
   imageBase64: string,
   language: Language,
   level: SchoolLevel | null,
-  note?: string,
+  note: string | undefined,
+  onPartial?: (s: Solution) => void,
+  signal?: AbortSignal,
 ): Promise<Solution> {
-  const body = await post('/api/solve', {
-    imageBase64,
-    mediaType: 'image/jpeg',
-    language,
-    level: level ?? undefined,
-    note: note?.trim() || undefined,
-  });
-  return body as Solution;
+  const done = await streamPost(
+    '/api/solve',
+    {
+      imageBase64,
+      mediaType: 'image/jpeg',
+      language,
+      level: level ?? undefined,
+      note: note?.trim() || undefined,
+    },
+    (e) => e.type === 'partial' && onPartial?.(toSolution(e.data)),
+    signal,
+  );
+  return toSolution(done);
 }
-
-export type Verdict = 'correct' | 'partly_correct' | 'incorrect' | 'no_answer_found';
-
-export type Feedback = {
-  verdict: Verdict;
-  summary: string;
-  whatWentWell: string;
-  mistakes: { where: string; what: string }[];
-  nextStep: string;
-};
 
 /** Checks a photo of the question plus the student's own work. */
 export async function checkPhoto(
   imageBase64: string,
   language: Language,
   level: SchoolLevel | null,
-  note?: string,
+  note: string | undefined,
+  onPartial?: (r: { solution: Solution; feedback: Feedback }) => void,
+  signal?: AbortSignal,
 ): Promise<{ solution: Solution; feedback: Feedback }> {
-  const r = await post('/api/check', {
-    mode: 'photo',
-    imageBase64,
-    mediaType: 'image/jpeg',
-    language,
-    level: level ?? undefined,
-    note: note?.trim() || undefined,
-  });
-  return {
-    solution: {
-      readable: r.readable,
-      subject: r.subject,
-      question: r.question,
-      answer: r.answer,
-      // For an unreadable photo, the advice on retaking it is in the summary.
-      explanation: r.readable ? r.explanation : r.summary,
-      steps: r.steps ?? [],
-      tip: r.tip,
+  const done = await streamPost(
+    '/api/check',
+    {
+      mode: 'photo',
+      imageBase64,
+      mediaType: 'image/jpeg',
+      language,
+      level: level ?? undefined,
+      note: note?.trim() || undefined,
     },
-    feedback: {
-      verdict: r.verdict,
-      summary: r.summary,
-      whatWentWell: r.whatWentWell,
-      mistakes: r.mistakes ?? [],
-      nextStep: r.nextStep,
-    },
-  };
+    (e) => e.type === 'partial' && onPartial?.(toCheck(e.data)),
+    signal,
+  );
+  return toCheck(done);
 }
 
 /** Checks an answer the student typed for a question the app already solved. */
@@ -113,50 +165,109 @@ export async function checkTyped(
   studentAnswer: string,
   language: Language,
   level: SchoolLevel | null,
+  onPartial?: (f: Feedback) => void,
+  signal?: AbortSignal,
 ): Promise<Feedback> {
-  const { subject, question, answer, explanation, steps, tip } = solution;
-  return post('/api/check', {
-    mode: 'typed',
-    language,
-    level: level ?? undefined,
-    context: { subject, question, answer, explanation, steps, tip },
-    studentAnswer: studentAnswer.trim(),
-  });
+  const done = await streamPost(
+    '/api/check',
+    {
+      mode: 'typed',
+      language,
+      level: level ?? undefined,
+      context: contextOf(solution),
+      studentAnswer: studentAnswer.trim(),
+    },
+    (e) => e.type === 'partial' && onPartial?.(toFeedback(e.data)),
+    signal,
+  );
+  return toFeedback(done);
 }
 
-export type ChatMessage = { role: 'user' | 'assistant'; content: string };
-
+/** Follow-up chat; `onText` receives the reply written so far. */
 export async function askFollowUp(
   solution: Solution,
   messages: ChatMessage[],
   language: Language,
   level: SchoolLevel | null,
+  onText?: (soFar: string) => void,
+  signal?: AbortSignal,
 ): Promise<string> {
-  const { subject, question, answer, explanation, steps, tip } = solution;
-  const body = await post('/api/followup', {
-    language,
-    level: level ?? undefined,
-    context: { subject, question, answer, explanation, steps, tip },
-    messages,
-  });
-  return body.reply as string;
+  let soFar = '';
+  const done = await streamPost(
+    '/api/followup',
+    { language, level: level ?? undefined, context: contextOf(solution), messages },
+    (e) => {
+      if (e.type === 'delta') soFar += e.text;
+      else if (e.type === 'reset')
+        soFar = ''; // a fallback model started over
+      else return;
+      onText?.(soFar);
+    },
+    signal,
+  );
+  return str(done.reply);
 }
 
-async function post(path: string, payload: unknown) {
-  let res: Response;
+// ---------------------------------------------------------------------------
+// Transport: the server answers with one JSON event per line (see server.ts).
+// React Native's built-in fetch can't read a response while it downloads;
+// expo/fetch can.
+// ---------------------------------------------------------------------------
+
+type StreamEvent =
+  | { type: 'status'; status: string }
+  | { type: 'partial'; data: unknown }
+  | { type: 'delta'; text: string }
+  | { type: 'reset' };
+
+async function streamPost(
+  path: string,
+  payload: unknown,
+  onEvent: (e: StreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<any> {
+  let res: Awaited<ReturnType<typeof streamingFetch>>;
   try {
-    res = await fetch(`${API_URL}${path}`, {
+    res = await streamingFetch(`${API_URL}${path}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(APP_TOKEN ? { 'x-app-token': APP_TOKEN } : {}),
       },
       body: JSON.stringify(payload),
+      signal,
     });
   } catch {
-    throw new SolveError('network');
+    throw new SolveError(signal?.aborted ? 'aborted' : 'network');
   }
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new SolveError(body.error ?? 'unknown');
-  return body;
+  if (!res.ok || !res.body) {
+    const body = await res.json().catch(() => ({}));
+    throw new SolveError(body.error ?? 'unknown');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newline: number;
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        if (!line) continue;
+        const event = JSON.parse(line);
+        if (event.type === 'error') throw new SolveError(event.error);
+        if (event.type === 'done') return event.data;
+        onEvent(event);
+      }
+    }
+  } catch (e) {
+    if (e instanceof SolveError) throw e;
+    throw new SolveError(signal?.aborted ? 'aborted' : 'network');
+  }
+  // The connection closed before the answer was complete.
+  throw new SolveError(signal?.aborted ? 'aborted' : 'network');
 }

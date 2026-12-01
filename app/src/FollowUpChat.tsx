@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -25,11 +25,27 @@ type Props = {
   s: ReturnType<typeof t>;
   chat: ChatMessage[];
   onChatChange: (chat: ChatMessage[]) => void;
+  /** Called while a reply streams in, e.g. to keep it scrolled into view. */
+  onStreamUpdate?: () => void;
 };
 
-export function FollowUpChat({ solution, language, level, s, chat, onChatChange }: Props) {
+export function FollowUpChat({
+  solution,
+  language,
+  level,
+  s,
+  chat,
+  onChatChange,
+  onStreamUpdate,
+}: Props) {
   const [draft, setDraft] = useState('');
   const [loading, setLoading] = useState(false);
+  // The reply written so far, while it streams in.
+  const [streamText, setStreamText] = useState('');
+  const abortRef = useRef<AbortController | null>(null);
+
+  // Cancel a reply that's still streaming when the student leaves the screen.
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const asked = chat.filter((m) => m.role === 'user').length;
   const limitReached = asked >= MAX_QUESTIONS;
@@ -41,17 +57,33 @@ export function FollowUpChat({ solution, language, level, s, chat, onChatChange 
     onChatChange(withQuestion);
     setDraft('');
     setLoading(true);
+    setStreamText('');
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
-      const reply = await askFollowUp(solution, withQuestion, language, level);
+      const reply = await askFollowUp(
+        solution,
+        withQuestion,
+        language,
+        level,
+        (soFar) => {
+          setStreamText(soFar);
+          onStreamUpdate?.();
+        },
+        controller.signal,
+      );
       onChatChange([...withQuestion, { role: 'assistant', content: reply }]);
     } catch (e) {
+      const code = e instanceof SolveError ? e.code : 'unknown';
+      if (code === 'aborted') return; // the student left; nothing to show
       // Roll back the unanswered question and give the text back to edit/retry.
       onChatChange(chat);
       setDraft(content);
-      const code = e instanceof SolveError ? e.code : 'unknown';
       Alert.alert('HuiswerkBuddy', s.errors[code] ?? s.errors.unknown);
     } finally {
+      if (abortRef.current === controller) abortRef.current = null;
       setLoading(false);
+      setStreamText('');
     }
   }
 
@@ -74,12 +106,21 @@ export function FollowUpChat({ solution, language, level, s, chat, onChatChange 
         </View>
       ))}
 
-      {loading && (
-        <View style={[styles.bubble, styles.buddyBubble, styles.typing]}>
-          <ActivityIndicator color={C.primary} />
-          <Text style={{ color: C.muted }}>{s.thinking}</Text>
-        </View>
-      )}
+      {loading &&
+        (streamText ? (
+          <View style={[styles.bubble, styles.buddyBubble]}>
+            <Text style={styles.who}>{s.buddy}</Text>
+            <Text style={ui.body}>
+              {streamText}
+              <Text style={{ color: C.primary }}> ▍</Text>
+            </Text>
+          </View>
+        ) : (
+          <View style={[styles.bubble, styles.buddyBubble, styles.typing]}>
+            <ActivityIndicator color={C.primary} />
+            <Text style={{ color: C.muted }}>{s.thinking}</Text>
+          </View>
+        ))}
 
       {limitReached ? (
         <Text style={styles.limit}>{s.chatLimit}</Text>

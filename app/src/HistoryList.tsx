@@ -74,7 +74,7 @@ export function HistoryList({ items, s, onOpen, onClearAll }: Props) {
             </Text>
             {item.check ? (
               <Text style={styles.answer} numberOfLines={1}>
-                {s.yourAnswer}: {s.verdicts[item.check.verdict] ?? ''}
+                {s.yourAnswer}: {(item.check.verdict && s.verdicts[item.check.verdict]) || ''}
               </Text>
             ) : (
               <Text style={styles.answer} numberOfLines={1}>

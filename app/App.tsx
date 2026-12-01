@@ -66,6 +66,9 @@ export default function App() {
   const [currentId, setCurrentId] = useState<string | null>(null);
   // Feedback on the student's own answer (from a photo check or the typed check).
   const [feedback, setFeedback] = useState<Feedback | null>(null);
+  // True while a photo answer is still streaming in.
+  const [streaming, setStreaming] = useState(false);
+  const solveAbort = useRef<AbortController | null>(null);
   const scrollRef = useRef<ScrollViewInstance>(null);
   const s = t(lang);
 
@@ -89,8 +92,14 @@ export default function App() {
 
   // Keep the saved history entry in sync with the chat and feedback. The entry
   // is created in the background, so this also catches changes made before it existed.
+  // Debounced: streamed feedback changes many times a second.
   useEffect(() => {
-    if (currentId) updateItem(currentId, { chat, check: feedback }).then(setHistory);
+    if (!currentId) return;
+    const timer = setTimeout(
+      () => updateItem(currentId, { chat, check: feedback }).then(setHistory),
+      400,
+    );
+    return () => clearTimeout(timer);
   }, [currentId, chat, feedback]);
 
   // Stop reading aloud when the student leaves a screen.
@@ -148,23 +157,57 @@ export default function App() {
   async function solve() {
     if (!photo) return;
     setStage('loading');
+    const controller = new AbortController();
+    solveAbort.current = controller;
+
+    // Show the answer as soon as the question has been read; the rest of the
+    // fields fill in while Claude writes them.
+    const showPartial = (partial: Solution, partialFeedback: Feedback | null) => {
+      if (controller.signal.aborted || !partial.readable || !partial.question) return;
+      setSolution(partial);
+      setFeedback(partialFeedback);
+      setStreaming(true);
+      setStage((current) => (current === 'loading' ? 'result' : current));
+    };
+
     let result: Solution;
     let check: Feedback | null = null;
     try {
       const base64 = await prepareImage(photo.uri, photo.width, photo.height);
       if (mode === 'check') {
-        ({ solution: result, feedback: check } = await checkPhoto(base64, lang, level, note));
+        ({ solution: result, feedback: check } = await checkPhoto(
+          base64,
+          lang,
+          level,
+          note,
+          (p) => showPartial(p.solution, p.feedback),
+          controller.signal,
+        ));
       } else {
-        result = await solveQuestion(base64, lang, level, note);
+        result = await solveQuestion(
+          base64,
+          lang,
+          level,
+          note,
+          (p) => showPartial(p, null),
+          controller.signal,
+        );
       }
     } catch (e) {
       const code = e instanceof SolveError ? e.code : 'unknown';
+      if (code === 'aborted') return; // the student tapped "new question"
+      setStreaming(false);
+      setSolution(null);
+      setFeedback(null);
       Alert.alert('HuiswerkBuddy', s.errors[code] ?? s.errors.unknown);
       setStage('preview');
       return;
+    } finally {
+      if (solveAbort.current === controller) solveAbort.current = null;
     }
     setSolution(result);
     setFeedback(result.readable ? check : null);
+    setStreaming(false);
     setStage('result');
 
     // Only keep questions that were actually answered. Saving is best-effort:
@@ -180,6 +223,8 @@ export default function App() {
   }
 
   function reset() {
+    solveAbort.current?.abort();
+    setStreaming(false);
     setPhoto(null);
     setNote('');
     setSolution(null);
@@ -380,6 +425,7 @@ export default function App() {
                 s={s}
                 language={lang}
                 feedback={feedback}
+                streaming={streaming}
                 beforeReveal={
                   mode === 'solve' && (
                     <TypedCheck
@@ -387,7 +433,7 @@ export default function App() {
                       language={lang}
                       level={level}
                       s={s}
-                      hasFeedback={!!feedback}
+                      feedback={feedback}
                       onFeedback={setFeedback}
                     />
                   )
@@ -400,6 +446,7 @@ export default function App() {
                     s={s}
                     chat={chat}
                     onChatChange={changeChat}
+                    onStreamUpdate={scrollToLatest}
                   />
                 }
               />
@@ -450,6 +497,7 @@ export default function App() {
                     s={s}
                     chat={openItem.chat ?? []}
                     onChatChange={changeOpenItemChat}
+                    onStreamUpdate={scrollToLatest}
                   />
                 }
               />

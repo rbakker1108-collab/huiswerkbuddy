@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Feedback, Language, Solution, SolveError, checkTyped } from './api';
@@ -14,26 +14,39 @@ type Props = {
   language: Language;
   level: SchoolLevel | null;
   s: ReturnType<typeof t>;
-  hasFeedback: boolean;
-  onFeedback: (f: Feedback) => void;
+  /** Current feedback; restored if a new check fails halfway. */
+  feedback: Feedback | null;
+  /** Receives the feedback as it streams in, and the final version. */
+  onFeedback: (f: Feedback | null) => void;
 };
 
 /** "Type your answer" box on the hint screen. */
-export function TypedCheck({ solution, language, level, s, hasFeedback, onFeedback }: Props) {
+export function TypedCheck({ solution, language, level, s, feedback, onFeedback }: Props) {
   const [answer, setAnswer] = useState('');
   const [loading, setLoading] = useState(false);
   const [checks, setChecks] = useState(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   async function submit() {
     if (!answer.trim() || loading) return;
     setLoading(true);
+    const previous = feedback;
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
-      onFeedback(await checkTyped(solution, answer, language, level));
+      onFeedback(
+        await checkTyped(solution, answer, language, level, onFeedback, controller.signal),
+      );
       setChecks((n) => n + 1);
     } catch (e) {
       const code = e instanceof SolveError ? e.code : 'unknown';
+      if (code === 'aborted') return;
+      onFeedback(previous); // drop the half-streamed feedback
       Alert.alert('HuiswerkBuddy', s.errors[code] ?? s.errors.unknown);
     } finally {
+      if (abortRef.current === controller) abortRef.current = null;
       setLoading(false);
     }
   }
@@ -60,7 +73,7 @@ export function TypedCheck({ solution, language, level, s, hasFeedback, onFeedba
         </View>
       ) : (
         <SecondaryButton
-          label={hasFeedback ? `🔁  ${s.tryAgain}` : `✅  ${s.check}`}
+          label={feedback ? `🔁  ${s.tryAgain}` : `✅  ${s.check}`}
           onPress={submit}
         />
       )}

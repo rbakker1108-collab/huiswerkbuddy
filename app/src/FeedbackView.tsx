@@ -15,13 +15,16 @@ const VERDICT_COLORS: Record<Verdict, { bg: string; fg: string }> = {
 type Props = { feedback: Feedback; s: ReturnType<typeof t>; language: Language };
 
 export function FeedbackView({ feedback, s, language }: Props) {
-  const colors = VERDICT_COLORS[feedback.verdict] ?? VERDICT_COLORS.no_answer_found;
+  // While streaming, the verdict may not have arrived yet.
+  const colors = feedback.verdict
+    ? VERDICT_COLORS[feedback.verdict]
+    : VERDICT_COLORS.no_answer_found;
   const mistakesText = feedback.mistakes.map((m) => `${m.where}: ${m.what}`).join('\n');
 
   return (
     <>
       <Card
-        title={s.verdicts[feedback.verdict] ?? s.yourAnswer}
+        title={(feedback.verdict && s.verdicts[feedback.verdict]) || `✍️ ${s.yourAnswer}`}
         bg={colors.bg}
         color={colors.fg}
         action={
