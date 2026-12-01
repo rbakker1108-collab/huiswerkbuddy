@@ -1,0 +1,48 @@
+# HuiswerkBuddy
+
+Take a photo of any homework question (math, grammar, languages, biology, …) and get
+the answer, a step-by-step explanation of *why*, and a tip to remember.
+
+```
+app/      Expo (React Native) app for iOS + Android
+server/   Small Node/Express backend that calls Claude (claude-opus-5-5, vision)
+```
+
+The Anthropic API key lives only on the server. Never put it in the app: anything
+bundled in a mobile app can be extracted.
+
+## Run the server
+
+```bash
+cd server
+npm install
+cp .env.example .env        # fill in ANTHROPIC_API_KEY
+npm run build
+node --env-file=.env dist/server.js
+```
+
+## Run the app
+
+```bash
+cd app
+npm install
+cp .env.example .env        # set EXPO_PUBLIC_API_URL to http://<your-computer-LAN-IP>:3000
+npx expo start
+```
+
+Scan the QR code with the Expo Go app on your phone (phone and computer on the same Wi-Fi).
+
+## How it works
+
+1. The student takes or picks a photo and can crop it to just the question.
+2. The app resizes it (max 1568 px long side, JPEG) and POSTs it to `/api/solve`.
+3. The server sends the image to Claude with a tutor system prompt and a structured-output
+   schema: `subject`, `question`, `answer`, `explanation`, `steps[]`, `tip`, `readable`.
+4. The app shows the result as cards. The UI and explanations can be in Dutch (NL) or English (EN).
+
+## Before publishing
+
+- Deploy the server (Render, Fly.io, Railway, …) over HTTPS, and set `APP_TOKEN` on the server
+  and `EXPO_PUBLIC_APP_TOKEN` in the app. Better still, add real user accounts and per-user rate limits.
+- Build store binaries with EAS: `npx eas build`.
+- Privacy: users may be minors. Check GDPR/AVG requirements and add a privacy policy.

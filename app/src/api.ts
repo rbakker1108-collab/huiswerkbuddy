@@ -1,0 +1,74 @@
+import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
+
+export type Language = 'nl' | 'en';
+
+export type Solution = {
+  readable: boolean;
+  subject: string;
+  question: string;
+  answer: string;
+  explanation: string;
+  steps: string[];
+  tip: string;
+};
+
+const API_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:3000';
+const APP_TOKEN = process.env.EXPO_PUBLIC_APP_TOKEN ?? '';
+
+// Claude reads images best at up to ~1568px on the long side; larger only costs
+// upload time and tokens.
+const MAX_SIDE = 1568;
+
+export async function prepareImage(
+  uri: string,
+  width: number,
+  height: number,
+): Promise<string> {
+  const ctx = ImageManipulator.manipulate(uri);
+  const longest = Math.max(width, height);
+  if (longest > MAX_SIDE) {
+    ctx.resize(width >= height ? { width: MAX_SIDE } : { height: MAX_SIDE });
+  }
+  const image = await ctx.renderAsync();
+  const result = await image.saveAsync({
+    format: SaveFormat.JPEG,
+    compress: 0.85,
+    base64: true,
+  });
+  if (!result.base64) throw new Error('no_base64');
+  return result.base64;
+}
+
+export class SolveError extends Error {
+  constructor(public code: string) {
+    super(code);
+  }
+}
+
+export async function solveQuestion(
+  imageBase64: string,
+  language: Language,
+  note?: string,
+): Promise<Solution> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}/api/solve`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(APP_TOKEN ? { 'x-app-token': APP_TOKEN } : {}),
+      },
+      body: JSON.stringify({
+        imageBase64,
+        mediaType: 'image/jpeg',
+        language,
+        note: note?.trim() || undefined,
+      }),
+    });
+  } catch {
+    throw new SolveError('network');
+  }
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new SolveError(body.error ?? 'unknown');
+  return body as Solution;
+}
