@@ -2,6 +2,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 
 import type { ChatMessage, Language, Solution } from './api';
+import type { SchoolLevel } from './settings';
 
 // History lives only on the student's device: one JSON index plus a small
 // thumbnail per question. Nothing is uploaded or synced.
@@ -10,6 +11,8 @@ export type HistoryItem = {
   id: string;
   createdAt: number;
   language: Language;
+  /** School level at the time of asking; reused for follow-up questions. */
+  level?: SchoolLevel | null;
   note?: string;
   thumbUri: string;
   solution: Solution;
@@ -76,6 +79,7 @@ export async function addToHistory(
   photo: { uri: string; width: number },
   solution: Solution,
   language: Language,
+  level: SchoolLevel | null,
   note?: string,
 ): Promise<{ item: HistoryItem; items: HistoryItem[] }> {
   ensureStorage();
@@ -92,6 +96,7 @@ export async function addToHistory(
     id,
     createdAt: Date.now(),
     language,
+    level,
     note: note?.trim() || undefined,
     thumbUri: thumb.uri,
     solution,

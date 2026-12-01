@@ -11,6 +11,7 @@ import {
 
 import { ChatMessage, Language, Solution, SolveError, askFollowUp } from './api';
 import type { t } from './i18n';
+import type { SchoolLevel } from './settings';
 import { C, ui } from './ui';
 
 // Keeps one question's chat (and its cost) bounded; matches the server's cap.
@@ -19,12 +20,13 @@ const MAX_QUESTIONS = 10;
 type Props = {
   solution: Solution;
   language: Language;
+  level: SchoolLevel | null;
   s: ReturnType<typeof t>;
   chat: ChatMessage[];
   onChatChange: (chat: ChatMessage[]) => void;
 };
 
-export function FollowUpChat({ solution, language, s, chat, onChatChange }: Props) {
+export function FollowUpChat({ solution, language, level, s, chat, onChatChange }: Props) {
   const [draft, setDraft] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -39,7 +41,7 @@ export function FollowUpChat({ solution, language, s, chat, onChatChange }: Prop
     setDraft('');
     setLoading(true);
     try {
-      const reply = await askFollowUp(solution, withQuestion, language);
+      const reply = await askFollowUp(solution, withQuestion, language, level);
       onChatChange([...withQuestion, { role: 'assistant', content: reply }]);
     } catch (e) {
       // Roll back the unanswered question and give the text back to edit/retry.

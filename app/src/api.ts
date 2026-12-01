@@ -1,5 +1,7 @@
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 
+import type { SchoolLevel } from './settings';
+
 export type Language = 'nl' | 'en';
 
 export type Solution = {
@@ -46,12 +48,14 @@ export class SolveError extends Error {
 export async function solveQuestion(
   imageBase64: string,
   language: Language,
+  level: SchoolLevel | null,
   note?: string,
 ): Promise<Solution> {
   const body = await post('/api/solve', {
     imageBase64,
     mediaType: 'image/jpeg',
     language,
+    level: level ?? undefined,
     note: note?.trim() || undefined,
   });
   return body as Solution;
@@ -63,10 +67,12 @@ export async function askFollowUp(
   solution: Solution,
   messages: ChatMessage[],
   language: Language,
+  level: SchoolLevel | null,
 ): Promise<string> {
   const { subject, question, answer, explanation, steps, tip } = solution;
   const body = await post('/api/followup', {
     language,
+    level: level ?? undefined,
     context: { subject, question, answer, explanation, steps, tip },
     messages,
   });

@@ -38,13 +38,16 @@ import { FollowUpChat } from './src/FollowUpChat';
 import { HistoryList } from './src/HistoryList';
 import { ResultView } from './src/ResultView';
 import { t } from './src/i18n';
+import { SchoolLevel, levelLabel, loadSettings, saveSettings } from './src/settings';
+import { SettingsScreen } from './src/SettingsScreen';
 import { C, PrimaryButton, SecondaryButton } from './src/ui';
 
 type Photo = { uri: string; width: number; height: number };
-type Stage = 'home' | 'preview' | 'loading' | 'result' | 'history' | 'historyItem';
+type Stage = 'home' | 'preview' | 'loading' | 'result' | 'history' | 'historyItem' | 'settings';
 
 export default function App() {
   const [lang, setLang] = useState<Language>('nl');
+  const [level, setLevel] = useState<SchoolLevel | null>(null);
   const [stage, setStage] = useState<Stage>('home');
   const [photo, setPhoto] = useState<Photo | null>(null);
   const [note, setNote] = useState('');
@@ -59,14 +62,27 @@ export default function App() {
 
   useEffect(() => {
     loadHistory().then(setHistory);
+    loadSettings().then((saved) => {
+      setLang(saved.language);
+      setLevel(saved.level);
+    });
   }, []);
+
+  function changeLanguage(next: Language) {
+    setLang(next);
+    saveSettings({ language: next, level });
+  }
+
+  function changeLevel(next: SchoolLevel | null) {
+    setLevel(next);
+    saveSettings({ language: lang, level: next });
+  }
 
   // Keep the saved history entry in sync with the chat. The entry is created
   // in the background, so this also catches messages sent before it existed.
   useEffect(() => {
     if (currentId) updateChat(currentId, chat).then(setHistory);
   }, [currentId, chat]);
-
 
   // Android hardware back button: step back through history screens.
   useEffect(() => {
@@ -75,7 +91,7 @@ export default function App() {
         setStage('history');
         return true;
       }
-      if (stage === 'history') {
+      if (stage === 'history' || stage === 'settings') {
         setStage('home');
         return true;
       }
@@ -112,7 +128,7 @@ export default function App() {
     let result: Solution;
     try {
       const base64 = await prepareImage(photo.uri, photo.width, photo.height);
-      result = await solveQuestion(base64, lang, note);
+      result = await solveQuestion(base64, lang, level, note);
     } catch (e) {
       const code = e instanceof SolveError ? e.code : 'unknown';
       Alert.alert('HuiswerkBuddy', s.errors[code] ?? s.errors.unknown);
@@ -125,7 +141,7 @@ export default function App() {
     // Only keep questions that were actually answered. Saving is best-effort:
     // a storage problem should never hide the answer from the student.
     if (result.readable) {
-      addToHistory(photo, result, lang, note)
+      addToHistory(photo, result, lang, level, note)
         .then(({ item, items }) => {
           setHistory(items);
           setCurrentId(item.id);
@@ -186,7 +202,7 @@ export default function App() {
     ]);
   }
 
-  const showBack = stage === 'history' || stage === 'historyItem';
+  const showBack = stage === 'history' || stage === 'historyItem' || stage === 'settings';
 
   return (
     <SafeAreaProvider>
@@ -225,21 +241,17 @@ export default function App() {
                 )}
               </Pressable>
             )}
-            <View style={styles.langToggle}>
-              {(['nl', 'en'] as const).map((l) => (
-                <Pressable
-                  key={l}
-                  onPress={() => setLang(l)}
-                  style={[styles.langBtn, lang === l && styles.langBtnActive]}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: lang === l }}
-                >
-                  <Text style={[styles.langText, lang === l && styles.langTextActive]}>
-                    {l.toUpperCase()}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
+            {stage === 'home' && (
+              <Pressable
+                onPress={() => setStage('settings')}
+                accessibilityRole="button"
+                accessibilityLabel={s.settings}
+                style={styles.historyBtn}
+                hitSlop={6}
+              >
+                <Text style={styles.historyIcon}>⚙️</Text>
+              </Pressable>
+            )}
           </View>
         </View>
 
@@ -247,6 +259,24 @@ export default function App() {
           <View style={styles.home}>
             <Text style={styles.emoji}>📚</Text>
             <Text style={styles.tagline}>{s.tagline}</Text>
+            {level ? (
+              <Pressable
+                onPress={() => setStage('settings')}
+                accessibilityRole="button"
+                style={styles.levelChip}
+              >
+                <Text style={styles.levelChipText}>🎓 {levelLabel(level, lang)} ›</Text>
+              </Pressable>
+            ) : (
+              <Pressable
+                onPress={() => setStage('settings')}
+                accessibilityRole="button"
+                style={({ pressed }) => [styles.levelPrompt, pressed && { opacity: 0.85 }]}
+              >
+                <Text style={styles.levelPromptTitle}>🎓 {s.pickLevel} ›</Text>
+                <Text style={styles.levelPromptText}>{s.pickLevelWhy}</Text>
+              </Pressable>
+            )}
             <PrimaryButton label={`📷  ${s.takePhoto}`} onPress={() => pick(true)} />
             <SecondaryButton label={`🖼️  ${s.pickPhoto}`} onPress={() => pick(false)} />
           </View>
@@ -287,6 +317,17 @@ export default function App() {
           </KeyboardAvoidingView>
         )}
 
+        {stage === 'settings' && (
+          <SettingsScreen
+            s={s}
+            language={lang}
+            level={level}
+            onLanguageChange={changeLanguage}
+            onLevelChange={changeLevel}
+            onDone={() => setStage('home')}
+          />
+        )}
+
         {stage === 'result' && solution && (
           <KeyboardAvoidingView
             style={{ flex: 1 }}
@@ -304,6 +345,7 @@ export default function App() {
                   <FollowUpChat
                     solution={solution}
                     language={lang}
+                    level={level}
                     s={s}
                     chat={chat}
                     onChatChange={changeChat}
@@ -351,6 +393,7 @@ export default function App() {
                   <FollowUpChat
                     solution={openItem.solution}
                     language={openItem.language}
+                    level={openItem.level ?? level}
                     s={s}
                     chat={openItem.chat ?? []}
                     onChatChange={changeOpenItemChat}
@@ -405,22 +448,30 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   badgeText: { color: '#fff', fontSize: 11, fontWeight: '800' },
-  langToggle: {
-    flexDirection: 'row',
-    backgroundColor: C.primarySoft,
-    borderRadius: 999,
-    padding: 3,
-  },
-  langBtn: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 },
-  langBtnActive: { backgroundColor: C.primary },
-  langText: { fontWeight: '700', color: C.primary, fontSize: 13 },
-  langTextActive: { color: '#fff' },
   screenTitle: {
     fontSize: 26,
     fontWeight: '800',
     color: C.text,
     paddingHorizontal: 20,
   },
+  levelChip: {
+    alignSelf: 'center',
+    backgroundColor: C.primarySoft,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    marginBottom: 8,
+  },
+  levelChipText: { color: C.primary, fontWeight: '700', fontSize: 15 },
+  levelPrompt: {
+    backgroundColor: C.primarySoft,
+    borderRadius: 16,
+    padding: 14,
+    gap: 4,
+    marginBottom: 8,
+  },
+  levelPromptTitle: { color: C.primary, fontWeight: '800', fontSize: 16 },
+  levelPromptText: { color: C.text, fontSize: 14, lineHeight: 20 },
   home: { flex: 1, justifyContent: 'center', padding: 24, gap: 14 },
   emoji: { fontSize: 72, textAlign: 'center' },
   tagline: {

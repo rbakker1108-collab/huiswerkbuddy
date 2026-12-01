@@ -15,6 +15,32 @@ const APP_TOKEN = process.env.APP_TOKEN ?? "";
 
 const LANG_NAMES: Record<string, string> = { nl: "Dutch", en: "English" };
 
+// Dutch school system. Years: basisschool uses "groep", the others "klas"/"jaar".
+const LEVELS = {
+  basisschool: { years: [5, 8], desc: "Dutch primary school (basisschool), groep", age: (y: number) => y + 3 },
+  vmbo: { years: [1, 4], desc: "VMBO (Dutch pre-vocational secondary education), year", age: (y: number) => y + 11 },
+  havo: { years: [1, 5], desc: "HAVO (Dutch senior general secondary education), year", age: (y: number) => y + 11 },
+  vwo: { years: [1, 6], desc: "VWO (Dutch pre-university secondary education), year", age: (y: number) => y + 11 },
+  mbo: { years: [1, 4], desc: "MBO (Dutch secondary vocational education), year", age: (y: number) => y + 15 },
+} as const;
+
+const SchoolLevel = z
+  .object({
+    type: z.enum(["basisschool", "vmbo", "havo", "vwo", "mbo"]),
+    year: z.number().int(),
+  })
+  .refine((l) => l.year >= LEVELS[l.type].years[0] && l.year <= LEVELS[l.type].years[1], {
+    message: "year out of range for this school type",
+  });
+type SchoolLevel = z.infer<typeof SchoolLevel>;
+
+function describeLevel(level?: SchoolLevel): string {
+  if (!level) return "The student's school level is unknown; aim for a typical secondary-school student.";
+  const l = LEVELS[level.type];
+  const age = l.age(level.year);
+  return `The student is in ${l.desc} ${level.year} (about ${age}-${age + 1} years old).`;
+}
+
 // ---------------------------------------------------------------------------
 // /api/solve: photo in, structured solution out
 // ---------------------------------------------------------------------------
@@ -45,11 +71,12 @@ const Solution = z.object({
 });
 export type Solution = z.infer<typeof Solution>;
 
-const TUTOR_PERSONA = `You are HuiswerkBuddy, a friendly, patient tutor for secondary-school students (roughly ages 10-18).
+const TUTOR_PERSONA = `You are HuiswerkBuddy, a friendly, patient tutor for school students (roughly ages 8-20) in the Dutch school system.
 Questions can be about any subject: mathematics, physics, chemistry, biology, geography, history, grammar, spelling, or a foreign-language exercise.
 Use plain language that fits a student, and short sentences.
 Formatting: plain text only, no Markdown or LaTeX. Write math the way a student writes it on paper (e.g. x^2, 3/4, sqrt(16), ×, ÷).
-When the exercise is in a foreign language, keep the words being practised in that language, but write your explanation in the student's language.`;
+When the exercise is in a foreign language, keep the words being practised in that language, but write your explanation in the student's language.
+Match the student's school level, which is given with each request: use the methods, terms and notation taught at that level, and make steps smaller and words simpler for younger students. Don't use a method the student hasn't learned yet when one at their level works (for example, no algebra with x for a groep 6 student when a bar model or reasoning works). Expect the level to be approximate: if the question is clearly above or below it, still help, at the level the question needs.`;
 
 const SOLVE_PROMPT = `${TUTOR_PERSONA}
 
@@ -68,6 +95,7 @@ const SolveRequest = z.object({
   imageBase64: z.string().min(100),
   mediaType: z.enum(["image/jpeg", "image/png", "image/webp"]),
   language: z.enum(["nl", "en"]).default("nl"),
+  level: SchoolLevel.optional(),
   note: z.string().max(500).optional(),
 });
 
@@ -90,6 +118,7 @@ const ChatMessage = z.object({
 
 const FollowUpRequest = z.object({
   language: z.enum(["nl", "en"]).default("nl"),
+  level: SchoolLevel.optional(),
   context: z.object({
     subject: z.string().max(200),
     question: z.string().max(4000),
@@ -133,10 +162,10 @@ app.post("/api/solve", async (req, res) => {
     res.status(400).json({ error: "invalid_request" });
     return;
   }
-  const { imageBase64, mediaType, language, note } = parsed.data;
+  const { imageBase64, mediaType, language, level, note } = parsed.data;
 
   const userText =
-    `Write everything for the student in ${LANG_NAMES[language]}.` +
+    `${describeLevel(level)}\nWrite everything for the student in ${LANG_NAMES[language]}.` +
     (note ? `\nThe student adds this note: "${note}"` : "");
 
   try {
@@ -187,12 +216,13 @@ app.post("/api/followup", async (req, res) => {
     res.status(400).json({ error: "invalid_request" });
     return;
   }
-  const { language, context, messages } = parsed.data;
+  const { language, level, context, messages } = parsed.data;
 
   const steps = context.steps.length
     ? context.steps.map((s, i) => `${i + 1}. ${s}`).join("\n")
     : "(none)";
-  const contextText = `Reply in ${LANG_NAMES[language]}.
+  const contextText = `${describeLevel(level)}
+Reply in ${LANG_NAMES[language]}.
 
 <homework subject="${context.subject}">
 <question>${context.question}</question>

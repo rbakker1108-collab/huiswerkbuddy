@@ -34,6 +34,10 @@ Scan the QR code with the Expo Go app on your phone (phone and computer on the s
 
 ## How it works
 
+0. **School level:** in Settings (⚙️) the student picks their school type and year
+   (basisschool groep 5–8, VMBO, HAVO, VWO, MBO). It's sent with every question and
+   follow-up so Claude uses methods and words that fit that level. The level and the
+   NL/EN language choice are saved on the device.
 1. The student takes or picks a photo and can crop it to just the question.
 2. The app resizes it (max 1568 px long side, JPEG) and POSTs it to `/api/solve`.
 3. The server sends the image to Claude with a tutor system prompt and a structured-output
