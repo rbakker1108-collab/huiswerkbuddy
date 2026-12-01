@@ -15,10 +15,26 @@ export const C = {
   border: '#E2E5F5',
 };
 
-export function Card({ title, children }: { title: string; children: React.ReactNode }) {
+export function Card({
+  title,
+  children,
+  action,
+  bg,
+  color,
+}: {
+  title: string;
+  children: React.ReactNode;
+  /** Shown at the right of the title, e.g. a read-aloud button. */
+  action?: React.ReactNode;
+  bg?: string;
+  color?: string;
+}) {
   return (
-    <View style={ui.card}>
-      <Text style={ui.cardTitle}>{title}</Text>
+    <View style={[ui.card, bg ? { backgroundColor: bg, borderColor: bg } : null]}>
+      <View style={ui.cardHeader}>
+        <Text style={[ui.cardTitle, color ? { color } : null, { flex: 1 }]}>{title}</Text>
+        {action}
+      </View>
       {children}
     </View>
   );
@@ -79,6 +95,7 @@ export const ui = StyleSheet.create({
     borderColor: C.border,
     gap: 8,
   },
+  cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 34 },
   cardTitle: { fontSize: 15, fontWeight: '800', color: C.muted },
   body: { fontSize: 16, lineHeight: 24, color: C.text },
   btn: {

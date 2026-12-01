@@ -40,6 +40,7 @@ import { ResultView } from './src/ResultView';
 import { t } from './src/i18n';
 import { SchoolLevel, levelLabel, loadSettings, saveSettings } from './src/settings';
 import { SettingsScreen } from './src/SettingsScreen';
+import { stopSpeaking } from './src/speech';
 import { C, PrimaryButton, SecondaryButton } from './src/ui';
 
 type Photo = { uri: string; width: number; height: number };
@@ -83,6 +84,11 @@ export default function App() {
   useEffect(() => {
     if (currentId) updateChat(currentId, chat).then(setHistory);
   }, [currentId, chat]);
+
+  // Stop reading aloud when the student leaves a screen.
+  useEffect(() => {
+    stopSpeaking();
+  }, [stage, openItem?.id]);
 
   // Android hardware back button: step back through history screens.
   useEffect(() => {
@@ -341,6 +347,7 @@ export default function App() {
               <ResultView
                 solution={solution}
                 s={s}
+                language={lang}
                 footer={
                   <FollowUpChat
                     solution={solution}
@@ -386,6 +393,7 @@ export default function App() {
                 key={openItem.id}
                 solution={openItem.solution}
                 s={s}
+                language={openItem.language}
                 photoUri={openItem.thumbUri}
                 note={openItem.note}
                 startRevealed

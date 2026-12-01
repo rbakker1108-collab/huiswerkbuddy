@@ -49,7 +49,11 @@ Scan the QR code with the Expo Go app on your phone (phone and computer on the s
    question and explanation as text to `/api/followup`, not the photo again. Max 10
    follow-ups per question.
 6. The app shows the result as cards. The UI and explanations can be in Dutch (NL) or English (EN).
-7. Every answered question is saved to the **history** (🕘 button on the home screen):
+7. **Read aloud:** every card (question, hint, answer, explanation, steps, tip) and every
+   chat reply has a 🔊 button that reads it aloud with the phone's built-in voice
+   (`expo-speech`, Dutch or English). Math symbols are spoken as words, e.g.
+   "x^2" → "x kwadraat". Tap ⏹ to stop.
+8. Every answered question is saved to the **history** (🕘 button on the home screen):
    a searchable list with a thumbnail, subject, question and answer. Tap one to see the
    full explanation and chat again, or delete it. History is stored only on the device
    (`history.json` plus thumbnails in the app's document folder), up to 100 questions.

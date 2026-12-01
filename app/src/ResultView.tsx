@@ -1,13 +1,16 @@
 import { useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 
-import type { Solution } from './api';
+import type { Language, Solution } from './api';
+import { SpeakButton } from './SpeakButton';
 import type { t } from './i18n';
 import { C, Card, PrimaryButton, SubjectChip, ui } from './ui';
 
 type Props = {
   solution: Solution;
   s: ReturnType<typeof t>;
+  /** Language of the explanation, used for the read-aloud voice. */
+  language: Language;
   photoUri?: string;
   note?: string;
   /** Skip the hint step (e.g. when reopening from history). */
@@ -16,12 +19,24 @@ type Props = {
   footer?: React.ReactNode;
 };
 
-export function ResultView({ solution, s, photoUri, note, startRevealed, footer }: Props) {
+export function ResultView({
+  solution,
+  s,
+  language,
+  photoUri,
+  note,
+  startRevealed,
+  footer,
+}: Props) {
   const [revealed, setRevealed] = useState(startRevealed || !solution.hint);
+  const speak = (id: string, text: string, color?: string) => (
+    <SpeakButton id={`result-${id}`} text={text} language={language} color={color} />
+  );
+  const stepsText = solution.steps.map((step, i) => `${i + 1}. ${step}`).join('\n');
 
   if (!solution.readable) {
     return (
-      <Card title={`🤔 ${s.unreadable}`}>
+      <Card title={`🤔 ${s.unreadable}`} action={speak('unreadable', solution.explanation)}>
         <Text style={ui.body}>{solution.explanation}</Text>
       </Card>
     );
@@ -31,30 +46,38 @@ export function ResultView({ solution, s, photoUri, note, startRevealed, footer 
     <>
       <SubjectChip subject={solution.subject} />
       {!!photoUri && <Image source={{ uri: photoUri }} style={styles.photo} resizeMode="contain" />}
-      <Card title={s.question}>
+      <Card title={s.question} action={speak('question', solution.question)}>
         <Text style={ui.body}>{solution.question}</Text>
         {!!note && <Text style={styles.note}>“{note}”</Text>}
       </Card>
       {!!solution.hint && (
-        <View style={[ui.card, styles.hintCard]}>
-          <Text style={[ui.cardTitle, { color: C.primary }]}>🔍 {s.hint}</Text>
+        <Card
+          title={`🔍 ${s.hint}`}
+          bg={C.primarySoft}
+          color={C.primary}
+          action={speak('hint', solution.hint)}
+        >
           <Text style={ui.body}>{solution.hint}</Text>
           {!revealed && <Text style={styles.tryFirst}>{s.tryFirst}</Text>}
-        </View>
+        </Card>
       )}
       {!revealed ? (
         <PrimaryButton label={`👀  ${s.showAnswer}`} onPress={() => setRevealed(true)} />
       ) : (
         <>
-          <View style={[ui.card, { backgroundColor: C.answerBg, borderColor: C.answerBg }]}>
-            <Text style={[ui.cardTitle, { color: C.answerText }]}>✅ {s.answer}</Text>
+          <Card
+            title={`✅ ${s.answer}`}
+            bg={C.answerBg}
+            color={C.answerText}
+            action={speak('answer', solution.answer, C.answerText)}
+          >
             <Text style={[styles.answer, { color: C.answerText }]}>{solution.answer}</Text>
-          </View>
-          <Card title={`💡 ${s.why}`}>
+          </Card>
+          <Card title={`💡 ${s.why}`} action={speak('why', solution.explanation)}>
             <Text style={ui.body}>{solution.explanation}</Text>
           </Card>
           {solution.steps.length > 0 && (
-            <Card title={`🪜 ${s.steps}`}>
+            <Card title={`🪜 ${s.steps}`} action={speak('steps', stepsText)}>
               {solution.steps.map((step, i) => (
                 <View key={i} style={styles.stepRow}>
                   <View style={styles.stepNum}>
@@ -66,10 +89,14 @@ export function ResultView({ solution, s, photoUri, note, startRevealed, footer 
             </Card>
           )}
           {!!solution.tip && (
-            <View style={[ui.card, { backgroundColor: C.tipBg, borderColor: C.tipBg }]}>
-              <Text style={[ui.cardTitle, { color: C.tipText }]}>⭐ {s.tip}</Text>
+            <Card
+              title={`⭐ ${s.tip}`}
+              bg={C.tipBg}
+              color={C.tipText}
+              action={speak('tip', solution.tip, C.tipText)}
+            >
               <Text style={[ui.body, { color: C.tipText }]}>{solution.tip}</Text>
-            </View>
+            </Card>
           )}
           {footer}
         </>
@@ -80,7 +107,6 @@ export function ResultView({ solution, s, photoUri, note, startRevealed, footer 
 
 const styles = StyleSheet.create({
   photo: { width: '100%', height: 180, borderRadius: 12, backgroundColor: '#000' },
-  hintCard: { backgroundColor: C.primarySoft, borderColor: C.primarySoft },
   tryFirst: { fontSize: 14, color: C.primary, fontWeight: '700' },
   note: { fontSize: 14, color: C.muted, fontStyle: 'italic' },
   answer: { fontSize: 20, lineHeight: 28, fontWeight: '800' },

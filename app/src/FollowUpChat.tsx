@@ -12,6 +12,7 @@ import {
 import { ChatMessage, Language, Solution, SolveError, askFollowUp } from './api';
 import type { t } from './i18n';
 import type { SchoolLevel } from './settings';
+import { SpeakButton } from './SpeakButton';
 import { C, ui } from './ui';
 
 // Keeps one question's chat (and its cost) bounded; matches the server's cap.
@@ -63,7 +64,12 @@ export function FollowUpChat({ solution, language, level, s, chat, onChatChange 
           key={i}
           style={[styles.bubble, m.role === 'user' ? styles.userBubble : styles.buddyBubble]}
         >
-          <Text style={styles.who}>{m.role === 'user' ? s.you : s.buddy}</Text>
+          <View style={styles.whoRow}>
+            <Text style={styles.who}>{m.role === 'user' ? s.you : s.buddy}</Text>
+            {m.role === 'assistant' && (
+              <SpeakButton id={`chat-${i}`} text={m.content} language={language} />
+            )}
+          </View>
           <Text style={[ui.body, m.role === 'user' && { color: '#fff' }]}>{m.content}</Text>
         </View>
       ))}
@@ -124,6 +130,7 @@ const styles = StyleSheet.create({
   bubble: { borderRadius: 14, padding: 12, gap: 2, maxWidth: '92%' },
   userBubble: { backgroundColor: C.primary, alignSelf: 'flex-end' },
   buddyBubble: { backgroundColor: C.primarySoft, alignSelf: 'flex-start' },
+  whoRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   who: { fontSize: 12, fontWeight: '800', color: C.muted },
   typing: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
